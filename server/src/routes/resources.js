@@ -4,6 +4,7 @@ import { requireAuth } from '../auth.js'
 import { toCamel } from '../lib/case.js'
 import { asyncHandler } from '../lib/async-handler.js'
 import { crudRouter } from '../lib/crud.js'
+import { localNow, timeZoneForLocation } from './attendance-clock.js'
 
 // Every operational module besides auth/employees, built on the generic
 // CRUD router. `writeRoles` restricts POST/PATCH to specific login roles —
@@ -154,7 +155,7 @@ export const ticketsRouter = crudRouter({
   updateRoles: ['hr', 'management'],
 })
 
-export const exitRecordsRouter = crudRouter({
+const exitCrud = crudRouter({
   table: 'exit_records',
   allowedColumns: [
     'employeeId', 'exitType', 'resignationDate', 'lastWorkingDay', 'noticePeriodDays',
@@ -169,6 +170,70 @@ export const exitRecordsRouter = crudRouter({
   // crud.js's jsonColumns doc comment for the full story.
   jsonColumns: ['clearanceChecklist'],
 })
+
+// ── Resignation ────────────────────────────────────────────────────────────
+// Any employee can resign themselves (POST /resign): a reason is required and
+// they serve a 30-day notice period (last working day = today + 30 days). The
+// server sets the employee, dates, notice period and status itself, so nobody
+// can file a resignation for someone else or shorten their own notice.
+// Exit records hold private reasons, so only HR and management can read all of
+// them; everyone else can read only their own.
+const EXIT_VIEW_ALL = ['hr', 'management']
+export const NOTICE_PERIOD_DAYS = 30
+const DEFAULT_CLEARANCE = [
+  { label: 'Laptop & Equipment Return', done: false, owner: 'IT' },
+  { label: 'Access Card & Keys', done: false, owner: 'Admin' },
+  { label: 'Knowledge Transfer', done: false, owner: 'Manager' },
+  { label: 'CRM Data Handover', done: false, owner: 'Team Lead' },
+  { label: 'Finance Dues Cleared', done: false, owner: 'Finance' },
+  { label: 'Exit Interview', done: false, owner: 'HR' },
+]
+
+export const exitRecordsRouter = Router()
+exitRecordsRouter.get('/', requireAuth, asyncHandler(async (req, res) => {
+  const { rows } = EXIT_VIEW_ALL.includes(req.auth.loginRole)
+    ? await pool.query('SELECT * FROM exit_records ORDER BY id DESC LIMIT 1000')
+    : await pool.query('SELECT * FROM exit_records WHERE employee_id = $1 ORDER BY id DESC', [req.auth.employeeId])
+  res.json({ exit_records: rows.map(toCamel) })
+}))
+exitRecordsRouter.post('/resign', requireAuth, asyncHandler(async (req, res) => {
+  const employeeId = req.auth.employeeId
+  const reason = String(req.body?.reason ?? '').trim()
+  if (reason.length < 5) return res.status(400).json({ error: 'Please give a reason for resigning.' })
+  if (reason.length > 1000) return res.status(400).json({ error: 'The reason is too long. Please keep it under 1000 characters.' })
+
+  const emp = (await pool.query('SELECT location, status FROM employees WHERE id = $1', [employeeId])).rows[0]
+  if (!emp) return res.status(404).json({ error: 'Account not found.' })
+  if (emp.status === 'inactive') return res.status(400).json({ error: 'This account is no longer active.' })
+
+  const active = (await pool.query("SELECT 1 FROM exit_records WHERE employee_id = $1 AND status <> 'Completed' LIMIT 1", [employeeId])).rows[0]
+  if (active) return res.status(409).json({ error: 'You have already submitted your resignation.' })
+
+  const today = localNow(timeZoneForLocation(emp.location)).date
+  const last = new Date(`${today}T00:00:00Z`)
+  last.setUTCDate(last.getUTCDate() + NOTICE_PERIOD_DAYS)
+  const lastWorkingDay = last.toISOString().slice(0, 10)
+
+  const { rows } = await pool.query(
+    `INSERT INTO exit_records
+       (employee_id, exit_type, resignation_date, last_working_day, notice_period_days, status,
+        exit_interview_done, fnf_status, reason, clearance_checklist)
+     VALUES ($1, 'Resignation', $2, $3, $4, 'Notice Period', false, 'Pending', $5, $6::jsonb)
+     RETURNING *`,
+    [employeeId, today, lastWorkingDay, NOTICE_PERIOD_DAYS, reason, JSON.stringify(DEFAULT_CLEARANCE)],
+  )
+  res.status(201).json({ exit_record: toCamel(rows[0]) })
+}))
+exitRecordsRouter.get('/:id', requireAuth, asyncHandler(async (req, res) => {
+  const { rows } = await pool.query('SELECT * FROM exit_records WHERE id = $1', [req.params.id])
+  const rec = rows[0]
+  if (!rec || !(EXIT_VIEW_ALL.includes(req.auth.loginRole) || rec.employee_id === req.auth.employeeId)) {
+    return res.status(404).json({ error: 'Not found.' })
+  }
+  res.json({ exit_record: toCamel(rec) })
+}))
+// Everything else (HR adding/updating an exit record) -> the generic router above.
+exitRecordsRouter.use(exitCrud)
 
 export const jobRequisitionsRouter = crudRouter({
   table: 'job_requisitions',

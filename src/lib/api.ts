@@ -544,6 +544,15 @@ export async function createExitRecord(input: Omit<RawExitRecord, 'id'>): Promis
   return data.exit_record
 }
 
+/** The signed-in employee resigns: a reason is required and the server sets a 30-day notice period. */
+export async function submitResignation(reason: string): Promise<RawExitRecord> {
+  const data = await request<{ exit_record: RawExitRecord }>('/api/exit-records/resign', {
+    method: 'POST',
+    body: JSON.stringify({ reason }),
+  })
+  return data.exit_record
+}
+
 export async function updateExitRecord(id: string, patch: Partial<Omit<RawExitRecord, 'id'>>): Promise<RawExitRecord> {
   const data = await request<{ exit_record: RawExitRecord }>(`/api/exit-records/${encodeURIComponent(id)}`, {
     method: 'PATCH',

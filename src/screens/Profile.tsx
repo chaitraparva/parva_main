@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import type { Employee, JobTitle, PayrollRecord, AttendanceRecord, LeaveRequest } from '../types'
+import type { Employee, JobTitle, PayrollRecord, AttendanceRecord, LeaveRequest, ExitRecord } from '../types'
 import { Camera, IdCard, Mail, Phone, MapPin, Calendar, UserCog, Briefcase, Wallet, X, Download } from 'lucide-react'
 import DocumentsPanel from '../components/DocumentsPanel'
 import PayslipDocument from '../components/PayslipDocument'
@@ -29,9 +29,11 @@ interface Props {
   payroll: PayrollRecord[]
   attendance: AttendanceRecord[]
   leaves: LeaveRequest[]
+  exits: ExitRecord[]
+  onResign: (reason: string) => Promise<void>
 }
 
-export default function Profile({ employeeId, employees, onEmployeesUpdate, payroll, attendance, leaves }: Props) {
+export default function Profile({ employeeId, employees, onEmployeesUpdate, payroll, attendance, leaves, exits, onResign }: Props) {
   const me = employees.find(e => e.id === employeeId)
   const { firstName: initFirst, lastName: initLast } = splitName(me?.name || '')
   const photoInputRef = useRef<HTMLInputElement>(null)
@@ -51,6 +53,38 @@ export default function Profile({ employeeId, employees, onEmployeesUpdate, payr
     .filter(p => p.employeeId === employeeId && p.status === 'disbursed')
     .sort((a, b) => (b.periodEnd || '').localeCompare(a.periodEnd || ''))
   const [downloadError, setDownloadError] = useState('')
+
+  // ───────── Resign ─────────
+  // A reason is required and a 30-day notice period has to be served. The server
+  // sets the real dates; the date shown here is only a preview.
+  const NOTICE_DAYS = 30
+  const myExit = exits.find(x => x.employeeId === employeeId && x.status !== 'Completed')
+  const [showResign, setShowResign] = useState(false)
+  const [resignReason, setResignReason] = useState('')
+  const [resignAgree, setResignAgree] = useState(false)
+  const [resignBusy, setResignBusy] = useState(false)
+  const [resignError, setResignError] = useState('')
+  const previewLastDay = (() => {
+    const d = new Date()
+    d.setDate(d.getDate() + NOTICE_DAYS)
+    return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })
+  })()
+  async function submitResign() {
+    if (resignReason.trim().length < 5) { setResignError('Please give a reason for resigning.'); return }
+    if (!resignAgree) { setResignError('Please tick the box to confirm you will serve the notice period.'); return }
+    setResignBusy(true)
+    setResignError('')
+    try {
+      await onResign(resignReason.trim())
+      setShowResign(false)
+      setResignReason('')
+      setResignAgree(false)
+    } catch (err) {
+      setResignError(err instanceof Error ? err.message : 'Could not submit your resignation. Please try again.')
+    } finally {
+      setResignBusy(false)
+    }
+  }
   function downloadPayslip(p: PayrollRecord) {
     if (!me) return
     setDownloadError('')
@@ -325,6 +359,59 @@ export default function Profile({ employeeId, employees, onEmployeesUpdate, payr
           </div>
         )}
       </div>
+
+      {/* Resignation */}
+      <div className="bg-card rounded-xl border border-border shadow-sm p-5">
+        <h3 className="font-semibold text-base" style={{ color: navy }}>Resignation</h3>
+        {myExit ? (
+          <div className="mt-3 space-y-2 text-sm">
+            <p className="font-semibold" style={{ color: '#B45309' }}>You have submitted your resignation. You are serving your notice period.</p>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs text-muted-foreground">
+              <div><span className="font-medium text-foreground">{myExit.resignationDate}</span><br />Resigned on</div>
+              <div><span className="font-medium text-foreground">{myExit.lastWorkingDay}</span><br />Last working day</div>
+              <div><span className="font-medium text-foreground">{myExit.noticePeriodDays} days</span><br />Notice period</div>
+              <div><span className="font-medium text-foreground">{myExit.status}</span><br />Status</div>
+            </div>
+            {myExit.reason && <p className="text-sm text-muted-foreground italic">"{myExit.reason}"</p>}
+          </div>
+        ) : (
+          <div className="mt-2">
+            <p className="text-sm text-muted-foreground">If you want to leave the company, you can resign here. You need to give a reason and serve a {NOTICE_DAYS}-day (1 month) notice period.</p>
+            <button onClick={() => { setResignError(''); setShowResign(true) }}
+              className="mt-3 px-4 py-2 rounded-lg text-sm font-semibold border border-red-200 text-red-600 bg-red-50 hover:bg-red-100 transition-colors">
+              Resign
+            </button>
+          </div>
+        )}
+      </div>
+
+      {showResign && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50" onClick={() => !resignBusy && setShowResign(false)}>
+          <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full p-5" onClick={e => e.stopPropagation()}>
+            <div className="flex items-center justify-between mb-2">
+              <h4 className="font-serif text-base font-semibold text-foreground">Resign</h4>
+              <button onClick={() => !resignBusy && setShowResign(false)}><X size={16} className="text-muted-foreground hover:text-foreground transition-colors" /></button>
+            </div>
+            <p className="text-xs text-muted-foreground mb-3">You must serve a {NOTICE_DAYS}-day (1 month) notice period. If you resign today, your last working day will be about <strong>{previewLastDay}</strong>.</p>
+            <label className="block text-xs text-muted-foreground mb-1">Reason for resigning (required)</label>
+            <textarea value={resignReason} onChange={e => setResignReason(e.target.value)} rows={4} maxLength={1000}
+              className="w-full border border-border rounded-lg px-3 py-2 text-sm bg-white focus:outline-none" placeholder="Please tell us why you are resigning" />
+            <label className="flex items-start gap-2 mt-3 text-xs text-foreground">
+              <input type="checkbox" checked={resignAgree} onChange={e => setResignAgree(e.target.checked)} className="mt-0.5" />
+              <span>I understand that I must serve a {NOTICE_DAYS}-day notice period.</span>
+            </label>
+            {resignError && <p className="text-xs font-medium mt-2" style={{ color: '#DC2626' }}>{resignError}</p>}
+            <div className="flex gap-2 mt-4">
+              <button onClick={submitResign} disabled={resignBusy}
+                className="flex-1 py-2.5 rounded-xl text-sm font-bold text-white disabled:opacity-60" style={{ backgroundColor: '#DC2626' }}>
+                {resignBusy ? 'Submitting…' : 'Submit resignation'}
+              </button>
+              <button onClick={() => setShowResign(false)} disabled={resignBusy}
+                className="px-4 py-2.5 rounded-xl text-sm font-semibold border border-border bg-white">Cancel</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Real payslip document — matches the company's own Diago Finance
           Limited salary-slip format, computed live from attendance/leave

@@ -614,6 +614,12 @@ export default function App() {
       }
     }
   }
+  // The signed-in employee resigns (Profile -> Resign). The server records the
+  // dates and the 30-day notice period; HR then sees it in Exit Management.
+  const onResign = async (reason: string) => {
+    await api.submitResignation(reason)
+    setRawExits(await api.fetchExitRecords())
+  }
   // Same generic diff-and-sync approach as onExitsUpdate above.
   // job_requisitions.id is a client-supplied TEXT primary key (Recruitment.tsx
   // generates it as `req-${Date.now()}`), so unlike every other create()
@@ -1387,7 +1393,7 @@ export default function App() {
       case 'settings':
         return <Settings />
       case 'profile':
-        return <Profile employeeId={employeeId} employees={employees} onEmployeesUpdate={onEmployeesUpdate} payroll={payroll} attendance={attendance} leaves={leaves} />
+        return <Profile employeeId={employeeId} employees={employees} onEmployeesUpdate={onEmployeesUpdate} payroll={payroll} attendance={attendance} leaves={leaves} exits={exits.filter(x => x.employeeId === employeeId)} onResign={onResign} />
       default:
         return <HRDashboard navigate={navigate} employees={activeEmployees} leaves={leaves} payroll={payroll} attendance={attendance} tickets={tickets} expenses={expenses} exits={exits} onboarding={onboarding} currentEmployee={currentEmployee} onAttendanceRefresh={refreshAttendance} holidays={holidays} />
     }
