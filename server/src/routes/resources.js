@@ -173,13 +173,23 @@ const exitCrud = crudRouter({
 
 // ── Resignation ────────────────────────────────────────────────────────────
 // Any employee can resign themselves (POST /resign): a reason is required and
-// they serve a 30-day notice period (last working day = today + 30 days). The
+// they serve a one-calendar-month notice period (see lastWorkingDayFor). The
 // server sets the employee, dates, notice period and status itself, so nobody
 // can file a resignation for someone else or shorten their own notice.
 // Exit records hold private reasons, so only HR and management can read all of
 // them; everyone else can read only their own.
 const EXIT_VIEW_ALL = ['hr', 'management']
-export const NOTICE_PERIOD_DAYS = 30
+// Notice period = ONE CALENDAR MONTH (same day next month; clamped to the end of a
+// shorter month), so it is 28-31 days depending on the months. Keep identical to
+// src/lib/notice.ts.
+export function lastWorkingDayFor(date) {
+  const [y, m, d] = date.split('-').map(Number)
+  const m0 = m // next month, 0-indexed
+  const year = y + Math.floor(m0 / 12)
+  const month0 = m0 % 12
+  const dim = new Date(Date.UTC(year, month0 + 1, 0)).getUTCDate()
+  return `${year}-${String(month0 + 1).padStart(2, '0')}-${String(Math.min(d, dim)).padStart(2, '0')}`
+}
 const DEFAULT_CLEARANCE = [
   { label: 'Laptop & Equipment Return', done: false, owner: 'IT' },
   { label: 'Access Card & Keys', done: false, owner: 'Admin' },
@@ -210,9 +220,8 @@ exitRecordsRouter.post('/resign', requireAuth, asyncHandler(async (req, res) => 
   if (active) return res.status(409).json({ error: 'You have already submitted your resignation.' })
 
   const today = localNow(timeZoneForLocation(emp.location)).date
-  const last = new Date(`${today}T00:00:00Z`)
-  last.setUTCDate(last.getUTCDate() + NOTICE_PERIOD_DAYS)
-  const lastWorkingDay = last.toISOString().slice(0, 10)
+  const lastWorkingDay = lastWorkingDayFor(today)
+  const noticeDays = Math.round((new Date(`${lastWorkingDay}T00:00:00Z`) - new Date(`${today}T00:00:00Z`)) / 86400000)
 
   const { rows } = await pool.query(
     `INSERT INTO exit_records
@@ -220,7 +229,7 @@ exitRecordsRouter.post('/resign', requireAuth, asyncHandler(async (req, res) => 
         exit_interview_done, fnf_status, reason, clearance_checklist)
      VALUES ($1, 'Resignation', $2, $3, $4, 'Notice Period', false, 'Pending', $5, $6::jsonb)
      RETURNING *`,
-    [employeeId, today, lastWorkingDay, NOTICE_PERIOD_DAYS, reason, JSON.stringify(DEFAULT_CLEARANCE)],
+    [employeeId, today, lastWorkingDay, noticeDays, reason, JSON.stringify(DEFAULT_CLEARANCE)],
   )
   res.status(201).json({ exit_record: toCamel(rows[0]) })
 }))

@@ -6,6 +6,7 @@ import PayslipDocument from '../components/PayslipDocument'
 import { computePayslip } from '../lib/payslip'
 import { downloadPayslipsPdf } from '../lib/payslipPdf'
 import * as api from '../lib/api'
+import { daysBetween, fnfPeriodFor, lastWorkingDayFor } from '../lib/notice'
 
 const navy = '#1C2B4A'
 const gold = '#C9A96E'
@@ -55,20 +56,20 @@ export default function Profile({ employeeId, employees, onEmployeesUpdate, payr
   const [downloadError, setDownloadError] = useState('')
 
   // ───────── Resign ─────────
-  // A reason is required and a 30-day notice period has to be served. The server
-  // sets the real dates; the date shown here is only a preview.
-  const NOTICE_DAYS = 30
+  // A reason is required and a one-calendar-month notice period has to be served
+  // (resign on the 8th -> last day the 8th of next month). The server sets the
+  // real dates; the dates shown here are only a preview.
   const myExit = exits.find(x => x.employeeId === employeeId && x.status !== 'Completed')
   const [showResign, setShowResign] = useState(false)
   const [resignReason, setResignReason] = useState('')
   const [resignAgree, setResignAgree] = useState(false)
   const [resignBusy, setResignBusy] = useState(false)
   const [resignError, setResignError] = useState('')
-  const previewLastDay = (() => {
-    const d = new Date()
-    d.setDate(d.getDate() + NOTICE_DAYS)
-    return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })
-  })()
+  const niceDate = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })
+  const todayIso = new Date().toLocaleDateString('en-CA')
+  const previewLastIso = lastWorkingDayFor(todayIso)
+  const previewNoticeDays = daysBetween(todayIso, previewLastIso)
+  const previewFnf = fnfPeriodFor(previewLastIso)
   async function submitResign() {
     if (resignReason.trim().length < 5) { setResignError('Please give a reason for resigning.'); return }
     if (!resignAgree) { setResignError('Please tick the box to confirm you will serve the notice period.'); return }
@@ -372,11 +373,12 @@ export default function Profile({ employeeId, employees, onEmployeesUpdate, payr
               <div><span className="font-medium text-foreground">{myExit.noticePeriodDays} days</span><br />Notice period</div>
               <div><span className="font-medium text-foreground">{myExit.status}</span><br />Status</div>
             </div>
+            <p className="text-xs text-muted-foreground">Final settlement covers your salary from {niceDate(fnfPeriodFor(myExit.lastWorkingDay).periodStart)} to {niceDate(myExit.lastWorkingDay)}.</p>
             {myExit.reason && <p className="text-sm text-muted-foreground italic">"{myExit.reason}"</p>}
           </div>
         ) : (
           <div className="mt-2">
-            <p className="text-sm text-muted-foreground">If you want to leave the company, you can resign here. You need to give a reason and serve a {NOTICE_DAYS}-day (1 month) notice period.</p>
+            <p className="text-sm text-muted-foreground">If you want to leave the company, you can resign here. You need to give a reason and serve a notice period of one calendar month.</p>
             <button onClick={() => { setResignError(''); setShowResign(true) }}
               className="mt-3 px-4 py-2 rounded-lg text-sm font-semibold border border-red-200 text-red-600 bg-red-50 hover:bg-red-100 transition-colors">
               Resign
@@ -392,13 +394,13 @@ export default function Profile({ employeeId, employees, onEmployeesUpdate, payr
               <h4 className="font-serif text-base font-semibold text-foreground">Resign</h4>
               <button onClick={() => !resignBusy && setShowResign(false)}><X size={16} className="text-muted-foreground hover:text-foreground transition-colors" /></button>
             </div>
-            <p className="text-xs text-muted-foreground mb-3">You must serve a {NOTICE_DAYS}-day (1 month) notice period. If you resign today, your last working day will be about <strong>{previewLastDay}</strong>.</p>
+            <p className="text-xs text-muted-foreground mb-3">You must serve a notice period of one calendar month. If you resign today, your last working day will be <strong>{niceDate(previewLastIso)}</strong> ({previewNoticeDays} days). Your final settlement will cover your salary from {niceDate(previewFnf.periodStart)} to {niceDate(previewFnf.periodEnd)}.</p>
             <label className="block text-xs text-muted-foreground mb-1">Reason for resigning (required)</label>
             <textarea value={resignReason} onChange={e => setResignReason(e.target.value)} rows={4} maxLength={1000}
               className="w-full border border-border rounded-lg px-3 py-2 text-sm bg-white focus:outline-none" placeholder="Please tell us why you are resigning" />
             <label className="flex items-start gap-2 mt-3 text-xs text-foreground">
               <input type="checkbox" checked={resignAgree} onChange={e => setResignAgree(e.target.checked)} className="mt-0.5" />
-              <span>I understand that I must serve a {NOTICE_DAYS}-day notice period.</span>
+              <span>I understand that I must serve the notice period.</span>
             </label>
             {resignError && <p className="text-xs font-medium mt-2" style={{ color: '#DC2626' }}>{resignError}</p>}
             <div className="flex gap-2 mt-4">

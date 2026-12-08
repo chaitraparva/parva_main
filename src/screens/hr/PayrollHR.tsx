@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
-import type { PayrollRecord, Employee, AttendanceRecord, LeaveRequest } from '../../types'
+import type { PayrollRecord, Employee, AttendanceRecord, LeaveRequest, ExitRecord } from '../../types'
 import { CreditCard, Check, X, ChevronRight, Download, AlertCircle, Plus, Pencil, Trash2 } from 'lucide-react'
 import { downloadCsv } from '../../lib/csv'
 import { computePayslip, cycleForPayMonth } from '../../lib/payslip'
+import { fnfPeriodFor } from '../../lib/notice'
 import { downloadPayslipsPdf } from '../../lib/payslipPdf'
 import PayslipDocument from '../../components/PayslipDocument'
 
@@ -44,13 +45,15 @@ interface PayrollHRProps {
   attendance: AttendanceRecord[]
   leaves: LeaveRequest[]
   onLeaveUpdate: (next: LeaveRequest[]) => Promise<void>
+  exits: ExitRecord[]
+  onExitsUpdate: (next: ExitRecord[]) => Promise<void>
 }
 
 function currentPayMonthInput() {
   return new Date().toISOString().slice(0, 7)
 }
 
-export default function PayrollHR({ role, payroll, onPayrollUpdate, onPayrollDelete, employees, attendance, leaves, onLeaveUpdate }: PayrollHRProps) {
+export default function PayrollHR({ role, payroll, onPayrollUpdate, onPayrollDelete, employees, attendance, leaves, onLeaveUpdate, exits, onExitsUpdate }: PayrollHRProps) {
   const [records, setRecordsLocal] = useState<PayrollRecord[]>(payroll.filter(r => !PAYROLL_EXCLUDED_IDS.includes(r.employeeId)))
   useEffect(() => { setRecordsLocal(payroll.filter(r => !PAYROLL_EXCLUDED_IDS.includes(r.employeeId))) }, [payroll])
   const [saveError, setSaveError] = useState('')
@@ -109,14 +112,10 @@ export default function PayrollHR({ role, payroll, onPayrollUpdate, onPayrollDel
     }
   }
 
-  function generatePayslip() {
-    const employee = employees.find(e => e.id === genEmployeeId)
-    if (!employee) { setGenError('Choose an employee.'); return }
-    const { periodStart, periodEnd } = cycleForPayMonth(genPayMonth)
-    const monthLabel = new Date(`${genPayMonth}-01`).toLocaleDateString('en-IN', { month: 'long', year: 'numeric' })
-    const already = records.find(r => r.employeeId === employee.id && r.periodEnd === periodEnd)
-    if (already) { setGenError(`${employee.name} already has a payslip for this cycle.`); return }
-
+  // Builds a payslip for `employee` over [periodStart, periodEnd], runs it through
+  // the same engine that renders the document (so the stored deductions/net pay
+  // always match what the payslip shows), sends it, and returns it.
+  function createPayslip(employee: Employee, periodStart: string, periodEnd: string, monthLabel: string, extras: { reimbursements: number; incentives: number; bonus: number; otherDeductions: number }): PayrollRecord {
     const draft: PayrollRecord = {
       id: `pr-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       employeeId: employee.id,
@@ -124,7 +123,7 @@ export default function PayrollHR({ role, payroll, onPayrollUpdate, onPayrollDel
       role: employee.role,
       month: monthLabel,
       baseSalary: employee.baseSalary || 0,
-      incentives: parseFloat(genIncentives) || 0,
+      incentives: extras.incentives,
       deductions: 0,
       netPay: 0,
       // Generating a payslip sends it straight to the employee — there is no
@@ -135,19 +134,66 @@ export default function PayrollHR({ role, payroll, onPayrollUpdate, onPayrollDel
       adminApproved: false,
       periodStart,
       periodEnd,
-      reimbursements: parseFloat(genReimbursements) || 0,
-      bonus: parseFloat(genBonus) || 0,
-      otherDeductions: parseFloat(genOtherDeductions) || 0,
+      reimbursements: extras.reimbursements,
+      bonus: extras.bonus,
+      otherDeductions: extras.otherDeductions,
     }
-    // Run it through the same engine that renders the document, so the
-    // stored deductions/netPay always match what the payslip itself shows.
     const computed = computePayslip(employee, draft, attendance, leaves)
     const finalRecord: PayrollRecord = { ...draft, deductions: computed.deductions.totalDeductions, netPay: computed.netSalaryPayable }
-
     setRecords(prev => [finalRecord, ...prev])
+    return finalRecord
+  }
+
+  function generatePayslip() {
+    const employee = employees.find(e => e.id === genEmployeeId)
+    if (!employee) { setGenError('Choose an employee.'); return }
+    const { periodStart, periodEnd } = cycleForPayMonth(genPayMonth)
+    const monthLabel = new Date(`${genPayMonth}-01`).toLocaleDateString('en-IN', { month: 'long', year: 'numeric' })
+    const already = records.find(r => r.employeeId === employee.id && r.periodEnd === periodEnd)
+    if (already) { setGenError(`${employee.name} already has a payslip for this cycle.`); return }
+    // Someone who is leaving is paid through the Full & Final settlement for the
+    // cycle their last working day falls in, never a full normal payslip.
+    const leaving = exits.find(x => x.employeeId === employee.id && x.lastWorkingDay >= periodStart && x.lastWorkingDay <= periodEnd)
+    if (leaving) { setGenError(`${employee.name}'s last working day is ${leaving.lastWorkingDay}. Generate their Full & Final payslip from the "Full & Final settlements" box instead.`); return }
+
+    const finalRecord = createPayslip(employee, periodStart, periodEnd, monthLabel, {
+      reimbursements: parseFloat(genReimbursements) || 0,
+      incentives: parseFloat(genIncentives) || 0,
+      bonus: parseFloat(genBonus) || 0,
+      otherDeductions: parseFloat(genOtherDeductions) || 0,
+    })
     setShowGenerate(false)
     setGenReimbursements('0'); setGenIncentives('0'); setGenBonus('0'); setGenOtherDeductions('0')
     setGenError('')
+    setSelected(finalRecord)
+  }
+
+  // ───────── Full & Final settlement ─────────
+  // For someone serving notice, the final payslip covers the start of their last
+  // pay cycle (the 21st) up to their LAST WORKING DAY — e.g. last day 31 Jan ->
+  // 21 Jan to 31 Jan — with the monthly salary scaled to those days. It becomes
+  // available on the last working day, once their attendance is complete.
+  const todayIso = new Date().toLocaleDateString('en-CA')
+  const fnfRows = exits
+    .filter(x => x.lastWorkingDay)
+    .map(x => {
+      const period = fnfPeriodFor(x.lastWorkingDay)
+      const existing = records.find(r => r.employeeId === x.employeeId && r.periodEnd === period.periodEnd)
+      return { exit: x, period, existing, ready: todayIso >= x.lastWorkingDay }
+    })
+    .filter(row => row.exit.status !== 'Completed' || !row.existing)
+    .sort((a, b) => a.exit.lastWorkingDay.localeCompare(b.exit.lastWorkingDay))
+  const [fnfError, setFnfError] = useState('')
+  function generateFnf(exit: ExitRecord, period: { periodStart: string; periodEnd: string }) {
+    setFnfError('')
+    const employee = employees.find(e => e.id === exit.employeeId)
+    if (!employee) { setFnfError('Employee not found.'); return }
+    if (records.some(r => r.employeeId === exit.employeeId && r.periodEnd === period.periodEnd)) { setFnfError(`${employee.name} already has a final settlement payslip.`); return }
+    const monthLabel = `${new Date(`${exit.lastWorkingDay}T00:00:00Z`).toLocaleDateString('en-IN', { month: 'long', year: 'numeric', timeZone: 'UTC' })} (Full & Final)`
+    const finalRecord = createPayslip(employee, period.periodStart, period.periodEnd, monthLabel, { reimbursements: 0, incentives: 0, bonus: 0, otherDeductions: 0 })
+    // Record the settlement amount on the exit record (HR marks it paid in Exit Management).
+    onExitsUpdate(exits.map(x => x.id === exit.id ? { ...x, fnfAmount: finalRecord.netPay, fnfStatus: x.fnfStatus || 'Pending' } : x))
+      .catch(err => setFnfError(err instanceof Error ? err.message : 'Could not save the settlement amount.'))
     setSelected(finalRecord)
   }
 
@@ -272,6 +318,31 @@ export default function PayrollHR({ role, payroll, onPayrollUpdate, onPayrollDel
           <button onClick={() => { setLeaveError(''); setShowLeaves(true) }} className="px-3 py-1.5 rounded-lg text-xs font-semibold text-white" style={{ backgroundColor: navy }}>
             Review leave
           </button>
+        </div>
+      )}
+
+      {fnfRows.length > 0 && (
+        <div className="bg-card rounded-xl border border-border shadow-sm p-5">
+          <h3 className="font-semibold text-sm" style={{ color: navy }}>Full &amp; Final settlements</h3>
+          <p className="text-xs text-muted-foreground mt-0.5 mb-3">For people serving notice. The settlement covers the 21st of their last pay cycle up to their last working day, and becomes available on that day.</p>
+          {fnfError && <p className="text-xs font-medium mb-2" style={{ color: '#DC2626' }}>{fnfError}</p>}
+          <div className="space-y-2">
+            {fnfRows.map(({ exit, period, existing, ready }) => (
+              <div key={exit.id} className="flex items-center justify-between gap-3 flex-wrap border border-border rounded-xl px-4 py-3">
+                <div>
+                  <p className="text-sm font-semibold" style={{ color: navy }}>{exit.employeeName}</p>
+                  <p className="text-xs text-muted-foreground">Last working day <span className="font-medium text-foreground">{exit.lastWorkingDay}</span> · Settlement period <span className="font-medium text-foreground">{period.periodStart} to {period.periodEnd}</span></p>
+                </div>
+                {existing ? (
+                  <button onClick={() => setSelected(existing)} className="px-3 py-1.5 rounded-lg text-xs font-semibold border border-border bg-card">View payslip (sent)</button>
+                ) : ready ? (
+                  <button onClick={() => generateFnf(exit, period)} className="px-3 py-1.5 rounded-lg text-xs font-semibold text-white" style={{ backgroundColor: navy }}>Generate &amp; Send Full &amp; Final payslip</button>
+                ) : (
+                  <span className="text-xs text-muted-foreground">Available on {exit.lastWorkingDay}</span>
+                )}
+              </div>
+            ))}
+          </div>
         </div>
       )}
 

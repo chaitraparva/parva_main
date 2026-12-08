@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { ExitRecord, ExitType, ExitStatus, Employee } from '../../types'
 import { DoorOpen, Check, Calendar, FileText, Plus, ChevronDown, ChevronUp, AlertTriangle } from 'lucide-react'
+import { fnfPeriodFor } from '../../lib/notice'
 
 const navy = '#1C2B4A'
 const gold = '#C9A96E'
@@ -255,6 +256,13 @@ export default function ExitManagement({ exits, onExitsUpdate, employees }: Exit
                       </button>
                     )}
                   </div>
+                </div>
+
+                {/* Full & Final settlement period (the payslip itself is generated in Payroll) */}
+                <div className="rounded-xl border border-border p-3">
+                  <p className="text-xs text-muted-foreground">Full &amp; Final settlement period</p>
+                  <p className="text-sm font-semibold text-foreground mt-0.5">{fnfPeriodFor(r.lastWorkingDay).periodStart} to {r.lastWorkingDay}</p>
+                  <p className="text-[11px] text-muted-foreground mt-0.5">Generate the payslip from Payroll on the last working day.</p>
                 </div>
 
                 {/* FnF */}

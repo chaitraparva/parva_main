@@ -1377,7 +1377,7 @@ export default function App() {
       case 'leave':
         return <Leave role={role} employees={employees} {...sharedLeaveProps} />
       case 'payroll-hr':
-        return <PayrollHR role={role} payroll={payroll} onPayrollUpdate={onPayrollUpdate} onPayrollDelete={onPayrollDelete} employees={employees} attendance={attendance} leaves={leaves} onLeaveUpdate={onLeaveUpdate} />
+        return <PayrollHR role={role} payroll={payroll} onPayrollUpdate={onPayrollUpdate} onPayrollDelete={onPayrollDelete} employees={employees} attendance={attendance} leaves={leaves} onLeaveUpdate={onLeaveUpdate} exits={exits} onExitsUpdate={onExitsUpdate} />
       case 'expense-approvals':
         return <ExpenseApprovals {...sharedExpenseProps} employees={employees} currentEmployee={currentEmployee} />
       case 'expense-hr':

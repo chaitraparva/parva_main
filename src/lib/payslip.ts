@@ -24,6 +24,29 @@ export function cycleForRecord(record: PayrollRecord): { periodStart: string; pe
   return cycleForPayMonth(payMonth)
 }
 
+/**
+ * The normal 21st-to-20th pay cycle that `periodEnd` falls in. A normal payslip's
+ * period IS this cycle; a final-settlement payslip is a shorter period inside it.
+ */
+function standardCycleContaining(periodEnd: string): { start: string; end: string } {
+  const d = new Date(`${periodEnd}T00:00:00Z`)
+  const endMonth = d.getUTCDate() >= 21 ? d.getUTCMonth() + 1 : d.getUTCMonth() // month whose 20th ends the cycle
+  const end = new Date(Date.UTC(d.getUTCFullYear(), endMonth, 20))
+  const start = new Date(Date.UTC(d.getUTCFullYear(), endMonth - 1, 21))
+  return { start: start.toISOString().slice(0, 10), end: end.toISOString().slice(0, 10) }
+}
+
+/**
+ * Share of a full month's pay that the period covers: 1 for a normal 21st-20th
+ * cycle, less than 1 for a final-settlement payslip that stops at the last
+ * working day (e.g. 21 Jan to 31 Jan = 11 of 31 days).
+ */
+export function prorationFactor(periodStart: string, periodEnd: string): number {
+  const std = standardCycleContaining(periodEnd)
+  const f = daysBetweenInclusive(periodStart, periodEnd) / daysBetweenInclusive(std.start, std.end)
+  return Math.min(1, Math.max(0, f))
+}
+
 function formatCycleLabel(periodStart: string, periodEnd: string): string {
   const fmt = (iso: string) => {
     const d = new Date(iso)
@@ -78,7 +101,8 @@ export function computeAttendanceSummary(
 ): AttendanceSummary {
   const monthDays = daysBetweenInclusive(periodStart, periodEnd)
   const weeklyOff = countSundays(periodStart, periodEnd)
-  const nationalHolidays = Math.round(NATIONAL_HOLIDAYS_PER_ANNUM / 12)
+  // An even monthly share of the annual holidays, scaled down for a part-month (final settlement) period.
+  const nationalHolidays = Math.round((NATIONAL_HOLIDAYS_PER_ANNUM / 12) * prorationFactor(periodStart, periodEnd))
 
   const inRange = (iso: string) => iso >= periodStart && iso <= periodEnd
 
@@ -187,18 +211,25 @@ export function computePayslip(employee: Employee, record: PayrollRecord, attend
   const { periodStart, periodEnd } = cycleForRecord(record)
   const attendanceSummary = computeAttendanceSummary(employee.id, periodStart, periodEnd, attendance, leaves)
 
-  const basicSalary = record.baseSalary || 0
-  const hra = employee.hra || 0
-  const conveyanceAllowance = employee.conveyanceAllowance || 0
-  const medicalAllowance = employee.medicalAllowance || 0
-  const otherAllowance = employee.otherAllowance || 0
+  // A final-settlement payslip covers only part of a month, so the monthly salary
+  // components are scaled to the days in the period. Normal payslips: factor is 1.
+  const factor = prorationFactor(periodStart, periodEnd)
+  const part = (v: number) => (factor === 1 ? v : Math.round(v * factor))
+  const fullBasic = record.baseSalary || 0
+  const fullNetBasic = fullBasic + (employee.hra || 0) + (employee.conveyanceAllowance || 0) + (employee.medicalAllowance || 0) + (employee.otherAllowance || 0)
+  const basicSalary = part(fullBasic)
+  const hra = part(employee.hra || 0)
+  const conveyanceAllowance = part(employee.conveyanceAllowance || 0)
+  const medicalAllowance = part(employee.medicalAllowance || 0)
+  const otherAllowance = part(employee.otherAllowance || 0)
   const netBasicSalary = basicSalary + hra + conveyanceAllowance + medicalAllowance + otherAllowance
   const reimbursements = record.reimbursements || 0
   const incentives = record.incentives || 0
   const bonus = record.bonus || 0
   const totalEarnings = netBasicSalary + reimbursements + incentives + bonus
 
-  const perDayRate = STD_DAYS > 0 ? netBasicSalary / STD_DAYS : 0
+  // Per-day rate always comes from the FULL monthly salary, even for a part-month period.
+  const perDayRate = STD_DAYS > 0 ? fullNetBasic / STD_DAYS : 0
   const lopDeduction = Math.round(perDayRate * attendanceSummary.lopDays)
   const otherDeductions = record.otherDeductions || 0
   const totalDeductions = lopDeduction + PROFESSIONAL_TAX + otherDeductions
